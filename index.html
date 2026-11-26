@@ -1,0 +1,595 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Spool and Needle</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600&family=DM+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: full-bleed WebGPU stage, a quiet label top-left, a tape-measure readout and controls along the bottom. Single warm-dark studio look. */
+  :root {
+    --bg: #1f1c1a;
+    --ink: #efe7dc;
+    --muted: #a99d8f;
+    --thread: #d12a33;
+    --panel: rgba(28, 25, 23, 0.74);
+    --line: rgba(239, 231, 220, 0.16);
+    --display: "Bricolage Grotesque", "Avenir Next", system-ui, sans-serif;
+    --mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--display);
+    overflow: hidden;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  canvas#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+  .hud { position: fixed; pointer-events: none; display: flex; flex-direction: column; gap: 6px; }
+  .top { top: calc(18px + env(safe-area-inset-top, 0px)); left: max(20px, env(safe-area-inset-left, 0px)); right: max(20px, env(safe-area-inset-right, 0px)); }
+  .top h1 { margin: 0; font-size: 1.35rem; font-weight: 600; letter-spacing: -0.01em; }
+  .top p { margin: 0; color: var(--muted); font-size: 0.9rem; max-width: 42ch; line-height: 1.4; }
+  .bottom {
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    left: max(20px, env(safe-area-inset-left, 0px));
+    right: max(20px, env(safe-area-inset-right, 0px));
+    flex-direction: row; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  }
+  .tape {
+    display: grid; grid-template-columns: auto auto; gap: 2px 18px; align-items: baseline;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+  }
+  .tape .label { font-size: 0.68rem; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+  .tape .value { font-size: 1.05rem; }
+  .meter { grid-column: 1 / -1; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 6px; }
+  .meter i { display: block; height: 100%; width: 100%; background: var(--thread); transform-origin: left; }
+  .controls { display: flex; gap: 8px; align-items: center; pointer-events: auto; }
+  button {
+    font: 600 0.9rem var(--display); color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px; cursor: pointer;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  button:hover { border-color: var(--muted); }
+  button:focus-visible { outline: 2px solid var(--thread); outline-offset: 2px; }
+  button[aria-pressed="true"] { background: var(--thread); border-color: var(--thread); }
+  .chip { font: 500 0.7rem var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  #err { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--ink); background: var(--bg); }
+  #err[hidden] { display: none; }
+  #err p { max-width: 40ch; color: var(--muted); }
+</style>
+
+<canvas id="stage" aria-label="A wooden spool of red thread. A threaded needle follows your cursor."></canvas>
+
+<div class="hud top">
+  <h1>Spool and Needle</h1>
+  <p>Move your cursor to steer the needle. Pull it away from the spool and the thread unwinds and falls.</p>
+</div>
+
+<div class="hud bottom">
+  <div class="tape" role="status" aria-live="off">
+    <span class="label">Thread out</span><span class="label">On spool</span>
+    <span class="value" id="out">0.0 cm</span><span class="value" id="left">100%</span>
+    <div class="meter"><i id="meter"></i></div>
+  </div>
+  <div class="controls">
+    <span class="chip" id="backend">Starting</span>
+    <button id="reel" type="button" aria-pressed="false">Reel in</button>
+  </div>
+</div>
+
+<div id="err" hidden><div><h2>3D view unavailable</h2><p id="errmsg">This browser could not start WebGPU or WebGL 2.</p></div></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.webgpu.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+// ---------------- constants (units match the Blender scene: spool is 2 tall ≈ 5 cm) ----------------
+const CM_PER_UNIT = 2.5;
+const SX = -2.6;                      // spool centre x
+const H = 2.0, FL = 0.15, R_FL = 0.92, R_CORE = 0.42, R_HOLE = 0.13;
+const R_FULL = 0.78;                  // outer radius of wound thread when full
+const CAP = 160;                      // thread capacity (units) = 4 m
+const SEG = 0.05;                     // rope segment length
+const MAXP = Math.ceil(CAP / SEG) + 16;
+const TR = 0.014;                     // thread radius
+const PLANE_Z = 0.6;                  // cursor plane
+const GRAV = -14;
+const ITER = 18;
+const DT = 1 / 120;
+const MINP = 20;
+const TAIL_N = 7;
+
+const canvas = document.getElementById("stage");
+const ui = {
+  out: document.getElementById("out"), left: document.getElementById("left"),
+  meter: document.getElementById("meter"), backend: document.getElementById("backend"),
+  reel: document.getElementById("reel"),
+};
+
+// ---------------- renderer ----------------
+let renderer;
+try {
+  renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
+  await renderer.init();
+} catch (e) {
+  document.getElementById("errmsg").textContent = "This browser could not start WebGPU or WebGL 2 (" + e.message + ").";
+  document.getElementById("err").hidden = false;
+  throw e;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.05;
+ui.backend.textContent = renderer.backend && renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL 2 fallback";
+
+const scene = new THREE.Scene();
+const BG = new THREE.Color(0x1f1c1a);
+scene.background = BG;
+scene.fog = new THREE.Fog(BG, 16, 34);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+
+const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 100);
+const camTarget = new THREE.Vector3(0, 1.1, 0);
+function placeCamera() {
+  const aspect = innerWidth / innerHeight;
+  camera.aspect = aspect;
+  const halfTan = Math.tan(THREE.MathUtils.degToRad(16));
+  const dist = Math.max(11.5, 4.1 / (halfTan * aspect));
+  camera.position.set(0, 3.4 * dist / 11.5, dist);
+  camera.lookAt(camTarget);
+  camera.updateProjectionMatrix();
+}
+placeCamera();
+
+// lights
+scene.add(new THREE.HemisphereLight(0xfff4e8, 0x3a2f28, 0.7));
+const key = new THREE.DirectionalLight(0xfff0dc, 2.6);
+key.position.set(-4, 9, 7);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -10, right: 10, top: 7, bottom: -7, near: 1, far: 30 });
+key.shadow.bias = -0.0004;
+key.shadow.normalBias = 0.02;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xdfe8ff, 0.9);
+rim.position.set(5, 5, -6);
+scene.add(rim);
+
+// ---------------- procedural textures ----------------
+function canvasTex(w, h, fn, srgb = true) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const ctx = c.getContext("2d"); const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const [r, g, b] = fn(x / w, y / h); const i = (y * w + x) * 4;
+    img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+const TAU = Math.PI * 2;
+const hash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+
+const woodTex = canvasTex(512, 512, (u, v) => {
+  const warp = 0.9 * Math.sin(TAU * 3 * u + v * 5) + 0.5 * Math.sin(TAU * 7 * u + 1.3) + 0.3 * Math.sin(TAU * 13 * u + v * 9);
+  const ring = 0.5 + 0.5 * Math.sin(v * 46 + warp);
+  const t = Math.pow(ring, 2.2) * 0.75 + hash(u * 512, v * 512) * 0.08;
+  const a = [201, 156, 106], b = [138, 90, 50];
+  return a.map((c, i) => c + (b[i] - c) * t);
+});
+
+const PITCH = 68; // grooves over the wound height
+const threadNormal = canvasTex(256, 1024, (u, v) => {
+  const ph = (v * PITCH + u) % 1;              // +u makes it a true helix (seamless: one pitch per turn)
+  const d = Math.cos(Math.PI * ph);            // slope of a half-round strand
+  const ny = -d * 0.75, nz = 1;
+  const l = Math.hypot(ny, nz);
+  return [128, 128 + 127 * (ny / l), 255 * (nz / l)];
+}, false);
+const threadMap = canvasTex(256, 1024, (u, v) => {
+  const ph = (v * PITCH + u) % 1;
+  const shade = 0.72 + 0.28 * Math.sin(Math.PI * ph);
+  const streak = 0.94 + 0.06 * Math.sin(TAU * 5 * u + 2) * Math.sin(TAU * 2 * u);
+  const k = shade * streak * 255;
+  return [k, k, k];
+});
+
+const linenTex = canvasTex(256, 256, (u, v) => {
+  const weave = 0.5 + 0.25 * Math.sin(u * TAU * 64) + 0.25 * Math.sin(v * TAU * 64);
+  const n = hash(Math.floor(u * 256), Math.floor(v * 256));
+  const k = 0.86 + weave * 0.06 + n * 0.06;
+  return [212 * k, 202 * k, 184 * k];
+});
+linenTex.repeat.set(26, 26);
+
+// ---------------- materials ----------------
+const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.6, side: THREE.DoubleSide });
+const redColor = new THREE.Color(0xa3121c);
+const woundMat = new THREE.MeshPhysicalMaterial({
+  color: redColor, map: threadMap, normalMap: threadNormal, normalScale: new THREE.Vector2(1, 1),
+  roughness: 0.62, sheen: 0.5, sheenRoughness: 0.5, sheenColor: new THREE.Color(0xff6a6a),
+});
+const ropeMat = new THREE.MeshStandardMaterial({ color: 0xb3141f, roughness: 0.6 });
+const steelMat = new THREE.MeshStandardMaterial({ color: 0xe4e7eb, metalness: 1, roughness: 0.18 });
+const linenMat = new THREE.MeshStandardMaterial({ map: linenTex, roughness: 0.95 });
+
+// ---------------- ground ----------------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), linenMat);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ---------------- spool ----------------
+const spool = new THREE.Group();
+spool.position.set(SX, 0, 0);
+scene.add(spool);
+const profile = [
+  [R_HOLE, 0], [R_FL - 0.04, 0], [R_FL, 0.04], [R_FL, FL - 0.04], [R_FL - 0.04, FL],
+  [R_CORE, FL], [R_CORE, H - FL],
+  [R_FL - 0.04, H - FL], [R_FL, H - FL + 0.04], [R_FL, H - 0.04], [R_FL - 0.04, H],
+  [R_HOLE, H], [R_HOLE, 0],
+];
+for (let i = 0; i < profile.length - 1; i++) {   // one lathe per flat facet keeps edges crisp
+  const g = new THREE.LatheGeometry([new THREE.Vector2(...profile[i]), new THREE.Vector2(...profile[i + 1])], 96);
+  const m = new THREE.Mesh(g, woodMat);
+  m.castShadow = m.receiveShadow = true;
+  spool.add(m);
+}
+const wound = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, H - 2 * FL - 0.004, 128, 1, true), woundMat);
+wound.position.y = H / 2;
+wound.castShadow = wound.receiveShadow = true;
+spool.add(wound);
+
+// ---------------- needle (eye at origin, tip along +X, eye hole axis = Z) ----------------
+const needle = new THREE.Group();
+{
+  const pts = [[0, 0.05], [0.024, 0.068], [0.024, 0.3], [0.022, 0.42], [0.022, 1.15], [0.019, 1.3], [0.012, 1.42], [0.004, 1.5], [0, 1.52]]
+    .map(([r, y]) => new THREE.Vector2(r, y));
+  const shaft = new THREE.LatheGeometry(pts, 32);
+  shaft.rotateZ(-Math.PI / 2);
+  const eyeLoop = new THREE.TorusGeometry(0.03, 0.01, 14, 48);
+  eyeLoop.scale(2.3, 1, 1.15);
+  for (const g of [shaft, eyeLoop]) {
+    const m = new THREE.Mesh(g, steelMat); m.castShadow = true; needle.add(m);
+  }
+}
+needle.matrixAutoUpdate = false;
+scene.add(needle);
+
+// ---------------- tube renderer for the rope ----------------
+class Tube {
+  constructor(maxPts, radius, radial = 6) {
+    this.max = maxPts; this.r = radius; this.k = radial;
+    const nv = maxPts * radial;
+    this.pos = new Float32Array(nv * 3); this.nor = new Float32Array(nv * 3);
+    const idx = new Uint32Array((maxPts - 1) * radial * 6);
+    let o = 0;
+    for (let i = 0; i < maxPts - 1; i++) for (let j = 0; j < radial; j++) {
+      const a = i * radial + j, b = i * radial + (j + 1) % radial, c = a + radial, d = b + radial;
+      idx[o++] = a; idx[o++] = c; idx[o++] = b; idx[o++] = b; idx[o++] = c; idx[o++] = d;
+    }
+    const g = new THREE.BufferGeometry();
+    this.pa = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.na = new THREE.BufferAttribute(this.nor, 3).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute("position", this.pa); g.setAttribute("normal", this.na);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    this.geo = g;
+    this.mesh = new THREE.Mesh(g, ropeMat);
+    this.mesh.frustumCulled = false; this.mesh.castShadow = true; this.mesh.receiveShadow = true;
+    this.cos = []; this.sin = [];
+    for (let j = 0; j < radial; j++) { this.cos.push(Math.cos(TAU * j / radial)); this.sin.push(Math.sin(TAU * j / radial)); }
+  }
+  update(P, n) {
+    const { k, r, pos, nor } = this;
+    let nx = 0, ny = 1, nz = 0;
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 1) * 3, b = Math.min(n - 1, i + 1) * 3;
+      let tx = P[b] - P[a], ty = P[b + 1] - P[a + 1], tz = P[b + 2] - P[a + 2];
+      let tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+      // parallel transport the normal
+      let d = nx * tx + ny * ty + nz * tz;
+      nx -= d * tx; ny -= d * ty; nz -= d * tz;
+      let nl = Math.hypot(nx, ny, nz);
+      if (nl < 1e-4) { // re-seed
+        if (Math.abs(ty) < 0.9) { nx = 0; ny = 1; nz = 0; } else { nx = 1; ny = 0; nz = 0; }
+        d = nx * tx + ny * ty + nz * tz; nx -= d * tx; ny -= d * ty; nz -= d * tz; nl = Math.hypot(nx, ny, nz);
+      }
+      nx /= nl; ny /= nl; nz /= nl;
+      const bx = ty * nz - tz * ny, by = tz * nx - tx * nz, bz = tx * ny - ty * nx;
+      const px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2];
+      for (let j = 0; j < k; j++) {
+        const ox = this.cos[j] * nx + this.sin[j] * bx, oy = this.cos[j] * ny + this.sin[j] * by, oz = this.cos[j] * nz + this.sin[j] * bz;
+        const v = (i * k + j) * 3;
+        pos[v] = px + ox * r; pos[v + 1] = py + oy * r; pos[v + 2] = pz + oz * r;
+        nor[v] = ox; nor[v + 1] = oy; nor[v + 2] = oz;
+      }
+    }
+    this.pa.needsUpdate = true; this.na.needsUpdate = true;
+    this.geo.setDrawRange(0, Math.max(0, n - 1) * k * 6);
+  }
+}
+const ropeTube = new Tube(MAXP, TR);
+const tailTube = new Tube(TAIL_N, TR);
+scene.add(ropeTube.mesh, tailTube.mesh);
+
+// ---------------- simulation state ----------------
+const P = new Float32Array(MAXP * 3), Q = new Float32Array(MAXP * 3);   // position, previous position
+const TP = new Float32Array(TAIL_N * 3), TQ = new Float32Array(TAIL_N * 3);
+let n = 0;
+let L0 = SEG;          // rest length of the first segment (grows as thread feeds off the spool)
+let feedV = 0;         // thread feed speed (units/s); negative while reeling in
+let spoolAngle = 0;
+let paid = 0;          // thread off the spool
+let reeling = false;
+let attached = true;   // needle eye pinned to the cursor
+const PARK = new THREE.Vector3(0.2, 1.35, PLANE_Z);
+const eye = PARK.clone();
+let ignorePointer = false;
+const eyeTarget = eye.clone();
+const eyePrev = eye.clone();
+const HOME_HEADING = new THREE.Vector3(1, 0.12, 0).normalize();
+const heading = HOME_HEADING.clone();
+
+const woundR = () => Math.sqrt(R_CORE * R_CORE + (R_FULL * R_FULL - R_CORE * R_CORE) * Math.max(0, 1 - paid / CAP)) ;
+function anchorY() {
+  const span = H - 2 * FL - 0.12, phase = (paid / 7) % 2;
+  const tri = phase < 1 ? phase : 2 - phase;
+  return FL + 0.06 + span * (0.35 + 0.65 * tri) * 0.999;
+}
+const anchor = new THREE.Vector3();
+function updateAnchor() {
+  const R = woundR();
+  // aim at a blend of the first free strand and the needle so the take-off point never swings around the spool
+  const vx = (P[3] - SX) * 0.3 + (eye.x - SX) * 0.7, vz = P[5] * 0.3 + eye.z * 0.7;
+  const d = Math.hypot(vx, vz);
+  let ang = Math.atan2(vz, vx);
+  if (d > R + 1e-3) ang += Math.acos(R / d) * 0.98;  // leave the spool on a tangent
+  anchor.set(SX + Math.cos(ang) * R, anchorY(), Math.sin(ang) * R);
+}
+
+function initRope() {
+  const R = woundR();
+  const a = new THREE.Vector3(SX + R * 0.85, anchorY(), R * 0.5);
+  const dist = a.distanceTo(eye);
+  n = Math.max(MINP, Math.ceil((dist * 1.12) / SEG) + 1);
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    const p = a.clone().lerp(eye, t);
+    p.y -= Math.sin(Math.PI * t) * 0.25;
+    P.set([p.x, p.y, p.z], i * 3); Q.set([p.x, p.y, p.z], i * 3);
+  }
+  L0 = SEG; paid = (n - 2) * SEG + L0;
+  for (let i = 0; i < TAIL_N; i++) {
+    const p = [eye.x - 0.04 * i, eye.y - 0.05 * i, eye.z + 0.02 * i];
+    TP.set(p, i * 3); TQ.set(p, i * 3);
+  }
+}
+initRope();
+const paidStart = paid;
+
+// insert a new particle right after the anchor (thread coming off the spool)
+function feedOut() {
+  if (n >= MAXP) return false;
+  P.copyWithin(6, 3, n * 3); Q.copyWithin(6, 3, n * 3);
+  n++;
+  L0 -= SEG;
+  // new particle sits L0 from the anchor towards the old first particle
+  let dx = P[6] - P[0], dy = P[7] - P[1], dz = P[8] - P[2];
+  const l = Math.hypot(dx, dy, dz) || 1;
+  const s = Math.max(0.001, L0) / l;
+  P[3] = P[0] + dx * s; P[4] = P[1] + dy * s; P[5] = P[2] + dz * s;
+  Q[3] = P[3]; Q[4] = P[4]; Q[5] = P[5] + (Math.random() - 0.5) * 0.004;  // tiny sideways jitter so loose thread coils
+  return true;
+}
+function reelIn() {
+  if (n <= MINP) return false;
+  P.copyWithin(3, 6, n * 3); Q.copyWithin(3, 6, n * 3);
+  n--;
+  L0 += SEG;
+  return true;
+}
+
+function collide(A, B, i) {
+  const o = i * 3;
+  let x = A[o], y = A[o + 1], z = A[o + 2];
+  // spool
+  const dx = x - SX, dz = z, r = Math.hypot(dx, dz);
+  if (r < R_FL + TR && y < H + TR) {
+    const prevY = B[o + 1];
+    const inGroove = y > FL + TR && y < H - FL - TR;
+    const rc = inGroove ? woundR() + TR : R_FL + TR;
+    if (prevY >= H + TR - 0.03 && y > H - 0.2) { y = H + TR; }
+    else if (r < rc) { const s = rc / (r || 1); x = SX + dx * s; z = dz * s; }
+  }
+  // ground with friction
+  if (y < TR) {
+    y = TR;
+    B[o] = x - (x - B[o]) * 0.55; B[o + 2] = z - (z - B[o + 2]) * 0.55; B[o + 1] = y;
+  }
+  A[o] = x; A[o + 1] = y; A[o + 2] = z;
+}
+
+function solve(A, wFirst, wLast, count, restFirst, rest) {
+  for (let it = 0; it < ITER; it++) {
+    const fwd = it & 1;
+    for (let s = 0; s < count - 1; s++) {
+      const i = fwd ? s : count - 2 - s;
+      const a = i * 3, b = a + 3;
+      const wa = i === 0 ? wFirst : 1, wb = i + 1 === count - 1 ? wLast : 1;
+      const w = wa + wb; if (w === 0) continue;
+      let dx = A[b] - A[a], dy = A[b + 1] - A[a + 1], dz = A[b + 2] - A[a + 2];
+      const d = Math.hypot(dx, dy, dz) || 1e-9;
+      const target = i === 0 ? restFirst : rest;
+      const k = (d - target) / (d * w);
+      A[a] += dx * k * wa; A[a + 1] += dy * k * wa; A[a + 2] += dz * k * wa;
+      A[b] -= dx * k * wb; A[b + 1] -= dy * k * wb; A[b + 2] -= dz * k * wb;
+    }
+  }
+}
+
+function integrate(A, B, from, to, drag) {
+  const g = GRAV * DT * DT;
+  for (let i = from; i < to; i++) {
+    const o = i * 3;
+    const vx = (A[o] - B[o]) * drag, vy = (A[o + 1] - B[o + 1]) * drag, vz = (A[o + 2] - B[o + 2]) * drag;
+    B[o] = A[o]; B[o + 1] = A[o + 1]; B[o + 2] = A[o + 2];
+    A[o] += vx; A[o + 1] += vy + g; A[o + 2] += vz;
+  }
+}
+
+function step() {
+  // needle
+  if (attached) {
+    const k = 1 - Math.exp(-DT * (reeling ? 2.5 : 16));
+    eye.lerp(eyeTarget, k);
+    eye.y = Math.max(eye.y, 0.07);
+  }
+
+  // spool feed
+  updateAnchor();
+  if (reeling) {
+    const rest = (n - 2) * SEG + L0;
+    const want = anchor.distanceTo(eye) * 1.08;
+    feedV = rest > want ? -Math.min(4, 0.6 + (rest - want) * 1.5) : 0;
+    if (feedV === 0 && eye.distanceTo(PARK) < 0.05) {
+      reeling = false; ui.reel.setAttribute("aria-pressed", "false");
+    }
+  } else {
+    const straight = anchor.distanceTo(attached ? eye : new THREE.Vector3(P[(n - 1) * 3], P[(n - 1) * 3 + 1], P[(n - 1) * 3 + 2]));
+    const rest = (n - 2) * SEG + L0;
+    const excess = straight - rest * 0.965;
+    feedV = Math.max(feedV * 0.955, excess > 0 && paid < CAP ? excess * 34 : 0);
+    if (feedV < 0.02) feedV = 0;
+  }
+  const dl = feedV * DT;
+  L0 += dl;
+  spoolAngle -= dl / woundR();
+  while (L0 > SEG && feedOut()) {}
+  while (L0 < 0 && reelIn()) {}
+  if (L0 < 0.002) L0 = 0.002;
+  if (L0 > SEG * 1.5) L0 = SEG * 1.5;
+  paid = (n - 2) * SEG + L0;
+
+  // rope
+  integrate(P, Q, 1, n, 0.988);
+  P[0] = anchor.x; P[1] = anchor.y; P[2] = anchor.z;
+  const last = (n - 1) * 3;
+  if (attached) { P[last] = eye.x; P[last + 1] = eye.y; P[last + 2] = eye.z; Q[last] = eye.x; Q[last + 1] = eye.y; Q[last + 2] = eye.z; }
+  solve(P, 0, attached ? 0 : 0.35, n, L0, SEG);
+  for (let i = 1; i < (attached ? n - 1 : n); i++) collide(P, Q, i);
+  if (!attached) eye.set(P[last], P[last + 1], P[last + 2]);
+
+  // short tail on the far side of the eye
+  integrate(TP, TQ, 1, TAIL_N, 0.97);
+  TP[0] = eye.x; TP[1] = eye.y; TP[2] = eye.z;
+  solve(TP, 0, 1, TAIL_N, SEG, SEG);
+  for (let i = 1; i < TAIL_N; i++) collide(TP, TQ, i);
+}
+
+
+// ---------------- input ----------------
+const ray = new THREE.Raycaster();
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -PLANE_Z);
+const ndc = new THREE.Vector2();
+const hit = new THREE.Vector3();
+let lastPointer = null;
+function onPointer(e) {
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  if (!ray.ray.intersectPlane(plane, hit)) return;
+  hit.y = Math.max(hit.y, 0.07);
+  if (ignorePointer) {
+    if (!reeling && lastPointer && Math.hypot(e.clientX - lastPointer[0], e.clientY - lastPointer[1]) > 3) ignorePointer = false;
+    else { if (!reeling) lastPointer = [e.clientX, e.clientY]; return; }
+  }
+  eyeTarget.copy(hit);
+}
+addEventListener("pointermove", onPointer);
+canvas.addEventListener("pointerdown", onPointer);
+
+function toggleReel() {
+  reeling = !reeling;
+  ui.reel.setAttribute("aria-pressed", String(reeling));
+  if (reeling) { eyeTarget.copy(PARK); ignorePointer = true; lastPointer = null; }
+  else { ignorePointer = false; }
+}
+ui.reel.addEventListener("click", toggleReel);
+addEventListener("keydown", (e) => { if (e.key === "r" || e.key === "R") toggleReel(); });
+
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight, false); placeCamera(); });
+
+// ---------------- frame ----------------
+const basis = new THREE.Matrix4();
+const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), tmp = new THREE.Vector3();
+let acc = 0, then = performance.now(), hudTick = 0;
+
+function orientNeedle(frameDt) {
+  // point along travel when attached and moving; otherwise trail away from the rope
+  if (attached) {
+    tmp.subVectors(eye, eyePrev);
+    const speed = tmp.length() / Math.max(frameDt, 1e-3);
+    if (reeling) heading.lerp(HOME_HEADING, 1 - Math.exp(-frameDt * 3)).normalize();
+    else if (speed > 0.6) heading.lerp(tmp.normalize(), 1 - Math.exp(-frameDt * 9)).normalize();
+  } else {
+    const a = (n - 2) * 3;
+    tmp.set(P[a + 3] - P[a], P[a + 4] - P[a + 1], P[a + 5] - P[a + 2]);
+    if (tmp.lengthSq() > 1e-8) heading.lerp(tmp.normalize(), 1 - Math.exp(-frameDt * 6)).normalize();
+  }
+  eyePrev.copy(eye);
+  X.copy(heading);
+  Z.subVectors(camera.position, eye); Z.addScaledVector(X, -Z.dot(X)).normalize();
+  Y.crossVectors(Z, X).normalize();
+  basis.makeBasis(X, Y, Z).setPosition(eye);
+  needle.matrix.copy(basis);
+  needle.matrixWorldNeedsUpdate = true;
+}
+
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  const frameDt = Math.min(0.05, (now - then) / 1000);
+  then = now;
+  acc += frameDt;
+  let steps = 0;
+  while (acc >= DT && steps < 6) { step(); acc -= DT; steps++; }
+  if (steps === 6) acc = 0;
+  draw(frameDt);
+});
+
+function draw(frameDt) {
+  spool.rotation.y = spoolAngle;
+  const R = woundR();
+  wound.scale.set(R, 1, R);
+  orientNeedle(frameDt);
+  ropeTube.update(P, n);
+  tailTube.update(TP, TAIL_N);
+
+  if (++hudTick % 6 === 0) {
+    const outCm = Math.max(0, paid - paidStart) * CM_PER_UNIT;
+    ui.out.textContent = outCm >= 100 ? (outCm / 100).toFixed(2) + " m" : outCm.toFixed(1) + " cm";
+    const leftFrac = Math.max(0, 1 - paid / CAP);
+    ui.left.textContent = (leftFrac * 100).toFixed(0) + "%";
+    ui.meter.style.transform = `scaleX(${leftFrac})`;
+  }
+  renderer.render(scene, camera);
+}
+</script>
+
+</body></html>
